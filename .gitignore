@@ -1,0 +1,9 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars.local
+crash.log
+.DS_Store
+*.pem
+.env
