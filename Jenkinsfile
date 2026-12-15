@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -15,15 +16,16 @@ pipeline {
     }
 
     environment {
+        JAVA_HOME = '/usr/lib/jvm/java-21-amazon-corretto.x86_64'
         DOCKERHUB_USER = 'vamsi0497'
 
         SERVICES = 'user-service product-service order-service'
 
         APP_REPO = 'https://github.com/vamsitelugu0497-vamsi/springboot-eks-microservices.git'
 
-        AWS_REGION  = 'us-east-1'
+        AWS_REGION = 'us-east-1'
         EKS_CLUSTER = 'devops-eks'
-        NAMESPACE   = 'devops'
+        NAMESPACE = 'devops'
     }
 
     stages {
@@ -31,18 +33,32 @@ pipeline {
         stage('Checkout Application') {
             steps {
                 dir('app') {
-                    git branch: 'main',
-                        url: "${APP_REPO}"
+                    git branch: 'main', url: "${APP_REPO}"
 
                     sh '''
-                        echo "Application source:"
-                        pwd
-                        ls -la
-
-                        echo "Maven projects:"
+                        echo "Application checkout successful"
                         find services -name pom.xml
                     '''
                 }
+            }
+        }
+
+        stage('Check Java Environment') {
+            steps {
+                sh '''
+                    export JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto.x86_64
+                    export PATH="$JAVA_HOME/bin:$PATH"
+
+                    echo "===== JAVA VERSION ====="
+                    java -version
+                    javac -version
+
+                    echo "===== MAVEN VERSION ====="
+                    mvn -version
+
+                    echo "===== JAVA COMPILER CHECK ====="
+                    test "$(javac -version 2>&1 | awk '{print $2}' | cut -d. -f1)" -ge 21
+                '''
             }
         }
 
@@ -52,8 +68,13 @@ pipeline {
                     sh '''
                         set -e
 
+                        export JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto.x86_64
+                        export PATH="$JAVA_HOME/bin:$PATH"
+
                         for svc in $SERVICES; do
                             echo "Building $svc"
+
+                            mvn -version
 
                             mvn -f services/$svc/pom.xml clean verify
                         done
@@ -64,19 +85,19 @@ pipeline {
 
         stage('SonarQube Scan') {
             when {
-                expression {
-                    return params.RUN_SONAR
-                }
+                expression { return params.RUN_SONAR }
             }
+
             steps {
                 dir('app') {
                     withSonarQubeEnv('sonarqube') {
                         sh '''
                             set -e
 
-                            for svc in $SERVICES; do
-                                echo "Scanning $svc"
+                            export JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto.x86_64
+                            export PATH="$JAVA_HOME/bin:$PATH"
 
+                            for svc in $SERVICES; do
                                 mvn -f services/$svc/pom.xml sonar:sonar
                             done
                         '''
@@ -92,7 +113,12 @@ pipeline {
                         set -e
 
                         for svc in $SERVICES; do
-                            echo "Building Docker image: $svc"
+                            echo "Building Docker image for $svc"
+
+                            if [ ! -f "services/$svc/Dockerfile" ]; then
+                                echo "Dockerfile not found: services/$svc/Dockerfile"
+                                exit 1
+                            fi
 
                             docker build \
                                 -t $DOCKERHUB_USER/$svc:$BUILD_NUMBER \
@@ -105,23 +131,19 @@ pipeline {
 
         stage('Docker Push') {
             steps {
-                dir('app') {
-                    script {
-                        docker.withRegistry(
-                            'https://index.docker.io/v1/',
-                            'dockerhub'
-                        ) {
-                            sh '''
-                                set -e
+                script {
+                    docker.withRegistry(
+                        'https://index.docker.io/v1/',
+                        'dockerhub'
+                    ) {
+                        sh '''
+                            set -e
 
-                                for svc in $SERVICES; do
-                                    echo "Pushing $svc"
-
-                                    docker push \
-                                        $DOCKERHUB_USER/$svc:$BUILD_NUMBER
-                                done
-                            '''
-                        }
+                            for svc in $SERVICES; do
+                                docker push \
+                                    $DOCKERHUB_USER/$svc:$BUILD_NUMBER
+                            done
+                        '''
                     }
                 }
             }
@@ -163,7 +185,6 @@ pipeline {
                                 "$FILE"
                         done
 
-                        echo "Updated image references:"
                         grep -rn "image:" kubernetes/
                     '''
                 }
@@ -196,25 +217,20 @@ pipeline {
                     set -e
 
                     for svc in $SERVICES; do
-                        echo "Checking deployment: $svc"
-
                         kubectl rollout status \
                             deployment/$svc \
                             -n $NAMESPACE \
                             --timeout=180s
                     done
 
-                    echo "Deployments:"
+                    echo "===== DEPLOYMENTS ====="
                     kubectl get deployments -n $NAMESPACE
 
-                    echo "Pods:"
+                    echo "===== PODS ====="
                     kubectl get pods -n $NAMESPACE
 
-                    echo "Services:"
+                    echo "===== SERVICES ====="
                     kubectl get svc -n $NAMESPACE
-
-                    echo "HPA:"
-                    kubectl get hpa -n $NAMESPACE
                 '''
             }
         }
@@ -226,7 +242,7 @@ pipeline {
         }
 
         failure {
-            echo 'Pipeline failed. Check the failed stage in console output.'
+            echo 'Pipeline failed. Check the failed stage in Console Output.'
         }
 
         always {
