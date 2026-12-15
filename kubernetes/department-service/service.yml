@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: department-service
+  namespace: devops
+  labels:
+    app: department-service
+
+spec:
+
+  type: ClusterIP
+
+  selector:
+    app: department-service
+
+  ports:
+
+    - name: http
+
+      port: 80
+
+      targetPort: 8082
+
+      protocol: TCP

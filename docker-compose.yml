@@ -1,0 +1,22 @@
+# Local run:  mvn clean package -DskipTests && docker compose up --build
+services:
+  employee-service:
+    build: ./employee-service
+    ports:
+      - "8081:8081"
+
+  department-service:
+    build: ./department-service
+    ports:
+      - "8082:8082"
+
+  gateway-service:
+    build: ./gateway-service
+    ports:
+      - "8080:8080"
+    environment:
+      EMPLOYEE_SERVICE_URL: http://employee-service:8081
+      DEPARTMENT_SERVICE_URL: http://department-service:8082
+    depends_on:
+      - employee-service
+      - department-service
