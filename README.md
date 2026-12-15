@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Spring Boot EKS Microservices CI/CD Project 🚀
 
 Same CI/CD stack as `springboot-eks-cicd-project` (GitHub → Jenkins → Maven → Docker Hub → AWS EKS),
@@ -102,3 +103,32 @@ kubectl get svc gateway-service -n devops     # open the EXTERNAL-IP in a browse
 ## Author
 
 **Telugu Vamsi**: Site Reliability Engineer (SRE) | AWS | Kubernetes | Jenkins | Terraform | Docker
+=======
+# Spring Boot EKS Platform
+
+AWS EKS infrastructure and CI/CD deployment platform.
+
+## Technology Stack
+
+- AWS EKS
+- Terraform
+- Jenkins
+- Jenkins Shared Library
+- Docker
+- Kubernetes
+- Docker Hub
+- Prometheus
+- Grafana
+
+## Architecture
+
+GitHub -> Jenkins -> Maven -> Docker -> Docker Hub -> AWS EKS
+
+## Deployment
+
+The platform deploys three Spring Boot microservices:
+
+1. Employee Service
+2. Department Service
+3. Gateway Service
+>>>>>>> d9b959f0822abe56701e76f1060471fb3231ee42

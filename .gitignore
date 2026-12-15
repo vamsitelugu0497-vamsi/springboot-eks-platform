@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 target/
 *.iml
 .idea/
@@ -6,3 +7,14 @@ target/
 *.tfstate
 *.tfstate.backup
 .terraform.lock.hcl
+=======
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars.local
+crash.log
+.DS_Store
+*.pem
+.env
+>>>>>>> d9b959f0822abe56701e76f1060471fb3231ee42
