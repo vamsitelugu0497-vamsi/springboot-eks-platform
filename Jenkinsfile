@@ -1,10 +1,10 @@
-
 pipeline {
     agent any
 
     options {
         skipDefaultCheckout(true)
         timestamps()
+        disableConcurrentBuilds()
     }
 
     parameters {
@@ -16,116 +16,80 @@ pipeline {
     }
 
     environment {
-        JAVA_HOME = '/usr/lib/jvm/java-21-amazon-corretto.x86_64'
         DOCKERHUB_USER = 'vamsi0497'
 
-        SERVICES = 'user-service product-service order-service'
+        SERVICES = 'employee-service department-service gateway-service'
 
-        APP_REPO = 'https://github.com/vamsitelugu0497-vamsi/springboot-eks-microservices.git'
-
-        AWS_REGION = 'us-east-1'
+        AWS_REGION  = 'us-east-1'
         EKS_CLUSTER = 'devops-eks'
-        NAMESPACE = 'devops'
+        NAMESPACE   = 'devops'
+
+        AWS_SHARED_CREDENTIALS_FILE = '/var/lib/jenkins/.aws/credentials'
+        AWS_CONFIG_FILE = '/var/lib/jenkins/.aws/config'
     }
 
     stages {
 
-        stage('Checkout Application') {
+        stage('Checkout') {
             steps {
-                dir('app') {
-                    git branch: 'main', url: "${APP_REPO}"
-
-                    sh '''
-                        echo "Application checkout successful"
-                        find services -name pom.xml
-                    '''
-                }
-            }
-        }
-
-        stage('Check Java Environment') {
-            steps {
-                sh '''
-                    export JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto.x86_64
-                    export PATH="$JAVA_HOME/bin:$PATH"
-
-                    echo "===== JAVA VERSION ====="
-                    java -version
-                    javac -version
-
-                    echo "===== MAVEN VERSION ====="
-                    mvn -version
-
-                    echo "===== JAVA COMPILER CHECK ====="
-                    test "$(javac -version 2>&1 | awk '{print $2}' | cut -d. -f1)" -ge 21
-                '''
+                git branch: 'main',
+                    url: 'https://github.com/vamsitelugu0497-vamsi/springboot-eks-microservices.git'
             }
         }
 
         stage('Build & Test') {
             steps {
-                dir('app') {
-                    sh '''
-                        set -e
+                sh '''
+                    set -e
 
-                        export JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto.x86_64
-                        export PATH="$JAVA_HOME/bin:$PATH"
+                    echo "Building Spring Boot microservices"
 
+                    if [ -f pom.xml ]; then
+                        mvn clean package
+                    else
                         for svc in $SERVICES; do
+                            if [ ! -f "$svc/pom.xml" ]; then
+                                echo "ERROR: $svc/pom.xml not found"
+                                exit 1
+                            fi
+
                             echo "Building $svc"
-
-                            mvn -version
-
-                            mvn -f services/$svc/pom.xml clean verify
+                            mvn -f "$svc/pom.xml" clean package
                         done
-                    '''
-                }
+                    fi
+                '''
             }
         }
 
         stage('SonarQube Scan') {
             when {
-                expression { return params.RUN_SONAR }
+                expression { params.RUN_SONAR }
             }
-
             steps {
-                dir('app') {
-                    withSonarQubeEnv('sonarqube') {
-                        sh '''
-                            set -e
-
-                            export JAVA_HOME=/usr/lib/jvm/java-21-amazon-corretto.x86_64
-                            export PATH="$JAVA_HOME/bin:$PATH"
-
-                            for svc in $SERVICES; do
-                                mvn -f services/$svc/pom.xml sonar:sonar
-                            done
-                        '''
-                    }
+                withSonarQubeEnv('sonarqube') {
+                    sh 'mvn sonar:sonar'
                 }
             }
         }
 
         stage('Docker Build') {
             steps {
-                dir('app') {
-                    sh '''
-                        set -e
+                sh '''
+                    set -e
 
-                        for svc in $SERVICES; do
-                            echo "Building Docker image for $svc"
+                    for svc in $SERVICES; do
+                        echo "Building Docker image: $svc"
 
-                            if [ ! -f "services/$svc/Dockerfile" ]; then
-                                echo "Dockerfile not found: services/$svc/Dockerfile"
-                                exit 1
-                            fi
+                        if [ ! -f "$svc/Dockerfile" ]; then
+                            echo "ERROR: Dockerfile not found for $svc"
+                            exit 1
+                        fi
 
-                            docker build \
-                                -t $DOCKERHUB_USER/$svc:$BUILD_NUMBER \
-                                services/$svc
-                        done
-                    '''
-                }
+                        docker build \
+                            -t $DOCKERHUB_USER/$svc:${BUILD_NUMBER} \
+                            "$svc"
+                    done
+                '''
             }
         }
 
@@ -140,8 +104,10 @@ pipeline {
                             set -e
 
                             for svc in $SERVICES; do
+                                echo "Pushing $svc to Docker Hub"
+
                                 docker push \
-                                    $DOCKERHUB_USER/$svc:$BUILD_NUMBER
+                                    $DOCKERHUB_USER/$svc:${BUILD_NUMBER}
                             done
                         '''
                     }
@@ -154,60 +120,84 @@ pipeline {
                 sh '''
                     set -e
 
+                    echo "Checking AWS identity"
                     aws sts get-caller-identity
 
+                    echo "Updating kubeconfig"
                     aws eks update-kubeconfig \
                         --region $AWS_REGION \
                         --name $EKS_CLUSTER
 
-                    kubectl cluster-info
-                    kubectl get nodes
+                    echo "Checking Kubernetes API connectivity"
+                    kubectl get --raw=/version
+
+                    echo "Checking namespace deployment permissions"
+
+                    for resource in deployments services configmaps; do
+                        RESULT=$(kubectl auth can-i create $resource -n $NAMESPACE)
+
+                        echo "Create $resource: $RESULT"
+
+                        if [ "$RESULT" != "yes" ]; then
+                            echo "ERROR: Jenkins cannot create $resource in $NAMESPACE"
+                            exit 1
+                        fi
+                    done
+
+                    RESULT=$(kubectl auth can-i patch deployments -n $NAMESPACE)
+
+                    if [ "$RESULT" != "yes" ]; then
+                        echo "ERROR: Jenkins cannot update deployments"
+                        exit 1
+                    fi
                 '''
             }
         }
 
         stage('Update Manifests') {
             steps {
-                dir('app') {
-                    sh '''
-                        set -e
+                sh '''
+                    set -e
 
-                        for svc in $SERVICES; do
-                            FILE="kubernetes/$svc/deployment.yml"
+                    echo "Updating Docker image tags"
 
-                            if [ ! -f "$FILE" ]; then
-                                echo "Manifest not found: $FILE"
-                                exit 1
-                            fi
+                    for svc in $SERVICES; do
+                        FILE="kubernetes/$svc/deployment.yml"
 
-                            sed -i \
-                                "s/replaceImageTag/$BUILD_NUMBER/g" \
-                                "$FILE"
-                        done
+                        if [ ! -f "$FILE" ]; then
+                            echo "ERROR: $FILE not found"
+                            exit 1
+                        fi
 
-                        grep -rn "image:" kubernetes/
-                    '''
-                }
+                        sed -i \
+                            "s/replaceImageTag/${BUILD_NUMBER}/g" \
+                            "$FILE"
+                    done
+
+                    echo "Updated image references:"
+                    grep -rn "image:" kubernetes/
+                '''
             }
         }
 
         stage('Deploy To EKS') {
             steps {
-                dir('app') {
-                    sh '''
-                        set -e
+                sh '''
+                    set -e
 
-                        kubectl apply -f kubernetes/namespace.yml
+                    echo "Deploying ConfigMap"
+                    kubectl apply \
+                        -n $NAMESPACE \
+                        -f kubernetes/configmap.yml
 
-                        kubectl apply -f kubernetes/configmap.yml
+                    for svc in $SERVICES; do
+                        echo "Deploying $svc"
 
-                        for svc in $SERVICES; do
-                            echo "Deploying $svc"
-
-                            kubectl apply -f kubernetes/$svc/
-                        done
-                    '''
-                }
+                        kubectl apply \
+                            -n $NAMESPACE \
+                            -f kubernetes/$svc/
+                    done
+                '''
             }
         }
 
@@ -216,6 +206,8 @@ pipeline {
                 sh '''
                     set -e
 
+                    echo "Waiting for deployments"
+
                     for svc in $SERVICES; do
                         kubectl rollout status \
                             deployment/$svc \
@@ -223,14 +215,17 @@ pipeline {
                             --timeout=180s
                     done
 
-                    echo "===== DEPLOYMENTS ====="
+                    echo "Deployment status"
                     kubectl get deployments -n $NAMESPACE
 
-                    echo "===== PODS ====="
+                    echo "Pod status"
                     kubectl get pods -n $NAMESPACE
 
-                    echo "===== SERVICES ====="
-                    kubectl get svc -n $NAMESPACE
+                    echo "Service status"
+                    kubectl get services -n $NAMESPACE
+
+                    echo "HPA status"
+                    kubectl get hpa -n $NAMESPACE
                 '''
             }
         }
@@ -238,7 +233,7 @@ pipeline {
 
     post {
         success {
-            echo 'All microservices deployed successfully to EKS!'
+            echo 'All three microservices deployed successfully to EKS!'
         }
 
         failure {
