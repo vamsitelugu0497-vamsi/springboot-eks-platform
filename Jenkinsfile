@@ -1,6 +1,5 @@
-
+```groovy
 pipeline {
-
     agent any
 
     options {
@@ -19,68 +18,51 @@ pipeline {
     environment {
         DOCKERHUB_USER = 'vamsi0497'
 
-        SERVICES = 'employee-service department-service gateway-service'
+        SERVICES = 'user-service product-service order-service'
+
+        APP_REPO = 'https://github.com/vamsitelugu0497-vamsi/springboot-eks-microservices.git'
 
         AWS_REGION  = 'us-east-1'
         EKS_CLUSTER = 'devops-eks'
         NAMESPACE   = 'devops'
-
-        AWS_SHARED_CREDENTIALS_FILE = '/var/lib/jenkins/.aws/credentials'
-        AWS_CONFIG_FILE = '/var/lib/jenkins/.aws/config'
     }
 
     stages {
 
-        // 1. CHECKOUT
-        stage('Checkout') {
+        stage('Checkout Application') {
             steps {
-                git branch: 'main',
-                    url: 'https://github.com/vamsitelugu0497-vamsi/springboot-eks-microservices.git'
+                dir('app') {
+                    git branch: 'main',
+                        url: "${APP_REPO}"
 
-                sh '''
-                    echo "Workspace: $(pwd)"
-                    echo "Project structure:"
-                    ls -la
-                    echo "Maven POM files:"
-                    find . -name pom.xml -not -path '*/.git/*'
-                '''
+                    sh '''
+                        echo "Application source:"
+                        pwd
+                        ls -la
+
+                        echo "Maven projects:"
+                        find services -name pom.xml
+                    '''
+                }
             }
         }
 
-        // 2. BUILD AND TEST
         stage('Build & Test') {
             steps {
-                sh '''
-                    set -e
-
-                    if [ -f pom.xml ]; then
-
-                        echo "Parent POM found. Building all modules."
-
-                        mvn -f pom.xml clean package
-
-                    else
-
-                        echo "No root POM found. Building individual services."
+                dir('app') {
+                    sh '''
+                        set -e
 
                         for svc in $SERVICES; do
+                            echo "Building $svc"
 
-                            if [ -f "$svc/pom.xml" ]; then
-                                echo "Building $svc"
-                                mvn -f "$svc/pom.xml" clean package
-                            else
-                                echo "ERROR: pom.xml not found for $svc"
-                                exit 1
-                            fi
-
+                            mvn -f services/$svc/pom.xml clean verify
                         done
-
-                    fi
-                '''
+                    '''
+                }
             }
         }
 
-        // 3. SONARQUBE
         stage('SonarQube Scan') {
             when {
                 expression {
@@ -88,57 +70,15 @@ pipeline {
                 }
             }
             steps {
-                withSonarQubeEnv('sonarqube') {
-                    sh '''
-                        if [ -f pom.xml ]; then
-                            mvn -f pom.xml sonar:sonar
-                        else
-                            for svc in $SERVICES; do
-                                mvn -f "$svc/pom.xml" sonar:sonar
-                            done
-                        fi
-                    '''
-                }
-            }
-        }
-
-        // 4. DOCKER BUILD
-        stage('Docker Build') {
-            steps {
-                sh '''
-                    set -e
-
-                    for svc in $SERVICES; do
-
-                        echo "Building Docker image for $svc"
-
-                        docker build \
-                            -t $DOCKERHUB_USER/$svc:${BUILD_NUMBER} \
-                            $svc
-
-                    done
-                '''
-            }
-        }
-
-        // 5. DOCKER PUSH
-        stage('Docker Push') {
-            steps {
-                script {
-                    docker.withRegistry(
-                        'https://index.docker.io/v1/',
-                        'dockerhub'
-                    ) {
+                dir('app') {
+                    withSonarQubeEnv('sonarqube') {
                         sh '''
                             set -e
 
                             for svc in $SERVICES; do
+                                echo "Scanning $svc"
 
-                                echo "Pushing $svc"
-
-                                docker push \
-                                    $DOCKERHUB_USER/$svc:${BUILD_NUMBER}
-
+                                mvn -f services/$svc/pom.xml sonar:sonar
                             done
                         '''
                     }
@@ -146,7 +86,48 @@ pipeline {
             }
         }
 
-        // 6. CONFIGURE EKS
+        stage('Docker Build') {
+            steps {
+                dir('app') {
+                    sh '''
+                        set -e
+
+                        for svc in $SERVICES; do
+                            echo "Building Docker image: $svc"
+
+                            docker build \
+                                -t $DOCKERHUB_USER/$svc:$BUILD_NUMBER \
+                                services/$svc
+                        done
+                    '''
+                }
+            }
+        }
+
+        stage('Docker Push') {
+            steps {
+                dir('app') {
+                    script {
+                        docker.withRegistry(
+                            'https://index.docker.io/v1/',
+                            'dockerhub'
+                        ) {
+                            sh '''
+                                set -e
+
+                                for svc in $SERVICES; do
+                                    echo "Pushing $svc"
+
+                                    docker push \
+                                        $DOCKERHUB_USER/$svc:$BUILD_NUMBER
+                                done
+                            '''
+                        }
+                    }
+                }
+            }
+        }
+
         stage('Configure EKS') {
             steps {
                 sh '''
@@ -159,85 +140,81 @@ pipeline {
                         --name $EKS_CLUSTER
 
                     kubectl cluster-info
+                    kubectl get nodes
                 '''
             }
         }
 
-        // 7. UPDATE KUBERNETES MANIFESTS
         stage('Update Manifests') {
             steps {
-                sh '''
-                    set -e
+                dir('app') {
+                    sh '''
+                        set -e
 
-                    for svc in $SERVICES; do
+                        for svc in $SERVICES; do
+                            FILE="kubernetes/$svc/deployment.yml"
 
-                        FILE="kubernetes/$svc/deployment.yml"
+                            if [ ! -f "$FILE" ]; then
+                                echo "Manifest not found: $FILE"
+                                exit 1
+                            fi
 
-                        if [ ! -f "$FILE" ]; then
-                            echo "ERROR: Manifest not found: $FILE"
-                            exit 1
-                        fi
+                            sed -i \
+                                "s/replaceImageTag/$BUILD_NUMBER/g" \
+                                "$FILE"
+                        done
 
-                        sed -i \
-                            "s/replaceImageTag/${BUILD_NUMBER}/g" \
-                            "$FILE"
-
-                    done
-
-                    echo "Updated image references:"
-                    grep -rn "image:" kubernetes/
-                '''
+                        echo "Updated image references:"
+                        grep -rn "image:" kubernetes/
+                    '''
+                }
             }
         }
 
-        // 8. DEPLOY TO EKS
         stage('Deploy To EKS') {
             steps {
-                sh '''
-                    set -e
+                dir('app') {
+                    sh '''
+                        set -e
 
-                    kubectl apply -f kubernetes/namespace.yml
+                        kubectl apply -f kubernetes/namespace.yml
 
-                    kubectl apply -f kubernetes/configmap.yml
+                        kubectl apply -f kubernetes/configmap.yml
 
-                    for svc in $SERVICES; do
+                        for svc in $SERVICES; do
+                            echo "Deploying $svc"
 
-                        echo "Deploying $svc"
-
-                        kubectl apply -f kubernetes/$svc/
-
-                    done
-                '''
+                            kubectl apply -f kubernetes/$svc/
+                        done
+                    '''
+                }
             }
         }
 
-        // 9. VERIFY DEPLOYMENT
         stage('Verify Deployment') {
             steps {
                 sh '''
                     set -e
 
                     for svc in $SERVICES; do
-
                         echo "Checking deployment: $svc"
 
                         kubectl rollout status \
                             deployment/$svc \
                             -n $NAMESPACE \
                             --timeout=180s
-
                     done
 
-                    echo "Deployment status:"
+                    echo "Deployments:"
                     kubectl get deployments -n $NAMESPACE
 
-                    echo "Pod status:"
+                    echo "Pods:"
                     kubectl get pods -n $NAMESPACE
 
-                    echo "Service status:"
+                    echo "Services:"
                     kubectl get svc -n $NAMESPACE
 
-                    echo "HPA status:"
+                    echo "HPA:"
                     kubectl get hpa -n $NAMESPACE
                 '''
             }
@@ -245,7 +222,6 @@ pipeline {
     }
 
     post {
-
         success {
             echo 'All microservices deployed successfully to EKS!'
         }
@@ -259,3 +235,4 @@ pipeline {
         }
     }
 }
+```
